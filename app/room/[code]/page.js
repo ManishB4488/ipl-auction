@@ -432,7 +432,15 @@ function Lobby({ room, fr, isHost, act, link, msg, mine, pin }) {
       <label className="flex gap-2 text-sm"><input type="checkbox" checked={r.p_bots} onChange={(e) => setR({ ...r, p_bots: e.target.checked })} /> Fill empty seats with AI bot teams (up to 10 teams)</label>
       <label className="flex gap-2 text-sm"><input type="checkbox" checked={r.p_spec} onChange={(e) => setR({ ...r, p_spec: e.target.checked })} /> Allow spectators</label>
       <button className="btn bg-white/10" onClick={() => act('set_rules', { ...r, p_purse: Math.round(r.p_purse * 100) })}>Save rules</button>
-      disabled={fr.length < 1 || (!room.fill_bots && fr.length < 3)} className="btn w-full bg-green-500 py-3 font-display text-2xl uppercase text-black" onClick={() => act('start_room')}>Start auction {fr.length < 3 && !room.fill_bots && '(need 3+ or enable bots)'}</button>
+      
+<button
+  disabled={fr.length < 1 || (!room.fill_bots && fr.length < 3)}
+  className="btn w-full bg-green-500 py-3 font-display text-2xl uppercase text-black"
+  onClick={() => act('start_room')}
+>
+  Start auction {fr.length < 3 && !room.fill_bots && '(need 3+ or enable bots)'}
+</button>
+
       {msg && <p className="text-sm text-red-400">{msg}</p>}</div>}</div>);
 }
 
