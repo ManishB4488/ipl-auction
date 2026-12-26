@@ -10,6 +10,12 @@ import { makeRng, clamp } from './leaguesim';
 
 export const OVERS = 20;
 export const MAX_BOWL_BALLS = 24;
+// Match length: 5, 10 or 20 overs. A state without `overs` is a normal 20-over match, so existing matches do not change.
+export const MATCH_LENGTHS = [5, 10, 20];
+export const oversOf = (S) => S?.overs || OVERS;
+export const maxBowlBalls = (S) => Math.ceil(oversOf(S) / 5) * 6;          // 5 overs: 1 per bowler, 10: 2, 20: 4
+const powerplayOvers = (n) => Math.round(n * 0.3);                         // 2, 3, 6
+const deathFrom = (n) => Math.round(n * 0.8);                              // death overs start after 4, 8, 16
 export const DECIDE_MS = 30000;      // toss / choosing the bowler
 export const BALL_MS = 20000;        // each ball
 export const SHOTS = [1, 2, 4, 6, 0];
@@ -30,9 +36,10 @@ export function makeSide(team) {
   return { fid: team.id, team: team.team, color: team.color, owner: team.owner, bot: !!team.is_bot, xi, bench, captain: slot(team.captain), vice: slot(team.vice), impactUsed: false };
 }
 
-export function newMatchState({ seed, A, B }) {
+export function newMatchState({ seed, A, B, overs = OVERS }) {
+  if (!MATCH_LENGTHS.includes(overs)) throw new Error('Match length must be 5, 10 or 20 overs');
   const w = makeRng(seed + '-toss')() < 0.5 ? 'A' : 'B';
-  return { v: 2, seed, sides: { A, B }, toss: { winner: w, elected: null }, status: 'toss', inn: 0, key: 0, innings: [], cur: null, choices: {}, deadline: null, target: null, result: null, log: [], lastBall: null };
+  return { v: 2, ...(overs !== OVERS && { overs }), seed, sides: { A, B }, toss: { winner: w, elected: null }, status: 'toss', inn: 0, key: 0, innings: [], cur: null, choices: {}, deadline: null, target: null, result: null, log: [], lastBall: null };
 }
 
 // ---------- skills & shot model ----------
@@ -48,19 +55,19 @@ const SHOT_BASE = {
   4: { r4: 0.48, r1: 0.12, r2: 0.08, dot: 0.13, W: 0.15, r6: 0.015 },
   6: { r6: 0.32, r4: 0.09, r2: 0.04, r1: 0.06, dot: 0.2, W: 0.24 },
 };
-export function shotProbs(batSk, bowlSk, shot, plan, over) {
+export function shotProbs(batSk, bowlSk, shot, plan, over, overs = OVERS) {
   const d = clamp((batSk - bowlSk) / 50, -0.8, 0.8), p = { ...SHOT_BASE[shot] }, key = 'r' + shot, big = shot >= 4;
   if (shot > 0) p[key] *= clamp(1 + (big ? 0.45 : 0.15) * d, 0.4, 1.7);
   p.W *= clamp(1 - 0.7 * d, 0.3, 2.2);
   if (plan === 'hunt') { p.W *= 1.35; if (big) p[key] *= 1.1; } else if (plan === 'tight') { p.W *= 0.75; if (big) p[key] *= 0.8; }
-  if (over < 6) { if (big) p[key] *= 1.15; } else if (over >= 16) { if (shot === 6) p.r6 *= 1.1; p.W *= 1.05; }
+  if (over < powerplayOvers(overs)) { if (big) p[key] *= 1.15; } else if (over >= deathFrom(overs)) { if (shot === 6) p.r6 *= 1.1; p.W *= 1.05; }
   const t = Object.values(p).reduce((a, b) => a + b, 0); Object.keys(p).forEach((k) => { p[k] /= t; });
   return p;
 }
 // for the screen: chance of getting exactly the shot you wanted, and chance of getting out, for the CURRENT ball
 export function shotTable(S, shot) {
   const inn = S.innings[S.inn - 1]; if (!inn || !S.cur) return null;
-  const p = shotProbs(batSkill(S, inn.bat, inn.striker), bowlSkill(S, inn.bowl, S.cur.bowler), shot, S.cur.plan, inn.over);
+  const p = shotProbs(batSkill(S, inn.bat, inn.striker), bowlSkill(S, inn.bowl, S.cur.bowler), shot, S.cur.plan, inn.over, oversOf(S));
   return { succ: shot === 0 ? p.dot : p['r' + shot] || 0, out: p.W };
 }
 const draw = (r, w) => { const keys = Object.keys(w), t = keys.reduce((a, k) => a + w[k], 0); let x = r() * t; for (const k of keys) { x -= w[k]; if (x <= 0) return k; } return 'dot'; };
@@ -68,17 +75,19 @@ const draw = (r, w) => { const keys = Object.keys(w), t = keys.reduce((a, k) => 
 // ---------- AI (bots, and the default for anybody who runs out of time) ----------
 function aiBowler(S, inn, r) {
   const sd = S.sides[inn.bowl], all = sd.xi.map((_, i) => i);
-  const cands = all.filter((i) => (inn.bowlers[i]?.b || 0) < MAX_BOWL_BALLS && i !== inn.last);
-  const pool = cands.length ? cands : all.filter((i) => (inn.bowlers[i]?.b || 0) < MAX_BOWL_BALLS);
-  const sc = (i) => bowlSkill(S, inn.bowl, i) - 2.5 * ((inn.bowlers[i]?.b || 0) / 6) + r() * 3 + (inn.over >= 16 ? 0.25 * bowlSkill(S, inn.bowl, i) * ((24 - (inn.bowlers[i]?.b || 0)) / 24) : 0);
+  const max = maxBowlBalls(S);
+  const cands = all.filter((i) => (inn.bowlers[i]?.b || 0) < max && i !== inn.last);
+  const pool = cands.length ? cands : all.filter((i) => (inn.bowlers[i]?.b || 0) < max);
+  const sc = (i) => bowlSkill(S, inn.bowl, i) - 2.5 * ((inn.bowlers[i]?.b || 0) / 6) + r() * 3 + (inn.over >= deathFrom(oversOf(S)) ? 0.25 * bowlSkill(S, inn.bowl, i) * ((max - (inn.bowlers[i]?.b || 0)) / max) : 0);
   return (pool.length ? pool : [0]).sort((a, b) => sc(b) - sc(a))[0];
 }
 function aiPlan(S, inn) {
-  if (S.inn === 2) { const rrr = ((S.target - inn.runs) / Math.max(1, OVERS * 6 - inn.balls)) * 6; return rrr > 10 ? 'tight' : rrr < 7 ? 'hunt' : 'balanced'; }
-  return inn.over < 6 ? 'hunt' : inn.over >= 16 ? 'tight' : 'balanced';
+  if (S.inn === 2) { const rrr = ((S.target - inn.runs) / Math.max(1, oversOf(S) * 6 - inn.balls)) * 6; return rrr > 10 ? 'tight' : rrr < 7 ? 'hunt' : 'balanced'; }
+  const n = oversOf(S);
+  return inn.over < powerplayOvers(n) ? 'hunt' : inn.over >= deathFrom(n) ? 'tight' : 'balanced';
 }
 function aiShot(S, inn, r) {
-  const sk = batSkill(S, inn.bat, inn.striker), left = OVERS * 6 - inn.balls, wl = 10 - inn.wkts;
+  const sk = batSkill(S, inn.bat, inn.striker), left = oversOf(S) * 6 - inn.balls, wl = 10 - inn.wkts, n = oversOf(S);
   let w = { 0: 0.04, 1: 0.46, 2: 0.2, 4: 0.2, 6: 0.1 };
   if (sk < 45) w = { 0: 0.12, 1: 0.62, 2: 0.2, 4: 0.05, 6: 0.01 };
   if (S.inn === 2) {
@@ -86,9 +95,10 @@ function aiShot(S, inn, r) {
     if (rrr > 11) { w[4] *= 2; w[6] *= 3; w[1] *= 0.5; w[0] = 0.01; } else if (rrr > 8.5) { w[4] *= 1.4; w[6] *= 1.6; } else if (rrr < 6) { w[4] *= 0.6; w[6] *= 0.4; w[1] *= 1.2; }
     if (need <= 6 && left > 12) w = { 0: 0.02, 1: 0.6, 2: 0.28, 4: 0.1, 6: 0 };
   } else {
-    if (inn.over >= 16) { w[6] *= 2; w[4] *= 1.4; w[1] *= 0.7; }
-    if (inn.over < 2) { w[0] *= 1.5; w[6] *= 0.5; }
-    if (wl <= 3 && inn.over < 15) { w[0] *= 1.5; w[4] *= 0.6; w[6] *= 0.3; w[1] *= 1.2; }
+    if (n < OVERS) { w[4] *= n === 5 ? 1.5 : 1.25; w[6] *= n === 5 ? 1.8 : 1.4; }            // bots attack more in short games
+    if (inn.over >= deathFrom(n)) { w[6] *= 2; w[4] *= 1.4; w[1] *= 0.7; }
+    if (inn.over < Math.max(1, Math.round(n * 0.1))) { w[0] *= 1.5; w[6] *= 0.5; }
+    if (wl <= 3 && inn.over < Math.round(n * 0.75)) { w[0] *= 1.5; w[4] *= 0.6; w[6] *= 0.3; w[1] *= 1.2; }
   }
   return +draw(r, w);
 }
@@ -136,7 +146,7 @@ function applyImpact(S, side, imp) {
 function beginOver(S, ch) {                       // bowling side's decision for the over
   const inn = S.innings[S.inn - 1], bowlS = S.sides[inn.bowl];
   let bi = ch.bowler;
-  const ok = Number.isInteger(bi) && bi >= 0 && bi <= 10 && (inn.bowlers[bi]?.b || 0) < MAX_BOWL_BALLS && bi !== inn.last;
+  const ok = Number.isInteger(bi) && bi >= 0 && bi <= 10 && (inn.bowlers[bi]?.b || 0) < maxBowlBalls(S) && bi !== inn.last;
   if (!ok) bi = aiBowler(S, inn, makeRng(`${S.seed}-fb-${S.key}`));
   const plan = ['hunt', 'balanced', 'tight'].includes(ch.plan) ? ch.plan : 'balanced';
   if (!inn.bowlers[bi]) inn.bowlers[bi] = { n: bowlS.xi[bi].name, b: 0, r: 0, w: 0 };
@@ -153,7 +163,7 @@ function playBall(S, shot) {
   const bw = inn.bowlers[cur.bowler] || (inn.bowlers[cur.bowler] = { n: bowlS.xi[cur.bowler].name, b: 0, r: 0, w: 0 });
   if (r() < WIDE) { inn.runs++; inn.extras++; bw.r++; cur.runs++; cur.tok.push('Wd'); S.lastBall = { tok: 'Wd', txt: `Wide! ${bw.n} strays down the leg side` }; return; }
   const bat = inn.batters[inn.striker], sh = SHOTS.includes(shot) ? shot : 1;
-  const o = draw(r, shotProbs(batSkill(S, inn.bat, inn.striker), bowlSkill(S, inn.bowl, cur.bowler), sh, cur.plan, inn.over));
+  const o = draw(r, shotProbs(batSkill(S, inn.bat, inn.striker), bowlSkill(S, inn.bowl, cur.bowler), sh, cur.plan, inn.over, oversOf(S)));
   inn.balls++; bw.b++; bat.b++; cur.legal++;
   if (o === 'W') {
     inn.wkts++; bw.w++; cur.w++; cur.tok.push('W');
@@ -178,13 +188,13 @@ function endOver(S) {
   if (!inn.done || cur.legal === 6) [inn.striker, inn.non] = [inn.non, inn.striker];     // strike changes at the end of an over
   inn.overs.push({ n: inn.over + 1, bowler: inn.bowlers[cur.bowler]?.n || '', plan: cur.plan, runs: cur.runs, w: cur.w, tok: cur.tok });
   inn.last = cur.bowler; inn.over++; S.cur = null;
-  if (inn.over >= OVERS) inn.done = true;
+  if (inn.over >= oversOf(S)) inn.done = true;
 }
 
 function finish(S) {
   const [i1, i2] = S.innings, bat1 = S.sides[i1.bat], bat2 = S.sides[i2.bat];
   let side, text, tie = false;
-  if (i2.runs >= S.target) { side = i2.bat; const left = OVERS * 6 - i2.balls; text = `${bat2.team} won by ${10 - i2.wkts} wicket${10 - i2.wkts === 1 ? '' : 's'} (${left} balls left)`; }
+  if (i2.runs >= S.target) { side = i2.bat; const left = oversOf(S) * 6 - i2.balls; text = `${bat2.team} won by ${10 - i2.wkts} wicket${10 - i2.wkts === 1 ? '' : 's'} (${left} balls left)`; }
   else if (i2.runs < i1.runs) { side = i1.bat; text = `${bat1.team} won by ${i1.runs - i2.runs} run${i1.runs - i2.runs === 1 ? '' : 's'}`; }
   else { tie = true; side = makeRng(S.seed + '-coin')() < 0.5 ? 'A' : 'B'; text = `Scores level — ${S.sides[side].team} won the coin toss decider`; }
   const pts = {};
@@ -236,6 +246,6 @@ export function advance(st, now) {
 export const oversText = (balls) => `${Math.floor(balls / 6)}.${balls % 6}`;
 export function chaseInfo(S) {
   if (S.inn !== 2 || !S.target) return null;
-  const inn = S.innings[1], need = S.target - inn.runs, left = OVERS * 6 - inn.balls;
+  const inn = S.innings[1], need = S.target - inn.runs, left = oversOf(S) * 6 - inn.balls;
   return { need, left, rrr: left > 0 ? (need / left) * 6 : 0 };
 }
