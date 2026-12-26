@@ -57,6 +57,7 @@ export default function Home() {
       <h1 className="mt-2 font-display text-5xl font-extrabold uppercase leading-none text-white md:text-7xl">Build your <span className="text-amber-400">dream XI</span></h1>
       <p className="mx-auto mt-4 max-w-2xl text-slate-300">3–10 friends · pick an IPL franchise · ₹120 Cr purse · bid live, then pick your playing XI with captain, vice-captain and backups. Empty seats are filled by AI bot teams.</p></section>
     <div className="grid gap-4 md:grid-cols-2"><Form mode="create" /><Form mode="join" /></div>
+    <a href="/standalone" className="card block text-center text-xl font-bold uppercase">🏏 Standalone Match Arena — play now vs AI</a>
     <InstallCard />
     <p className="text-center text-sm text-slate-400">Spectators: just open the room link your host shares. · <a href="/rejoin" className="text-amber-400 underline">Lost access to your team? Rejoin with your PIN</a></p></div>);
 }
