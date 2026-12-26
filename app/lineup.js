@@ -4,6 +4,7 @@
 // When the auction is over the owner locks it; then everyone can see it in the Final tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sb, cr } from '../lib/supabase';
+import { baseRating } from '../lib/rating';
 
 export const MAX_OS_XI = 4;                      // IPL rule: at most 4 overseas players in the XI
 export const WANTS = ['Batter', 'Wicketkeeper', 'All-rounder', 'Bowler'];
@@ -14,8 +15,8 @@ const FREE = ['empty', 'lost', 'gone'];
 
 export const blankLineup = () => ({ slots: DEFAULT_WANTS.map((want) => ({ want, pid: null })), backups: {}, captain: null, vice: null, locked: false });
 
-// game estimate of a player's quality from the base-price tier (same formula the Final tab uses)
-export const baseRating = (rp, p) => { const b = rp.base_lakh; const r = b >= 200 ? 90 : b >= 150 ? 80 : b >= 125 ? 75 : b >= 100 ? 70 : b >= 75 ? 62 : b >= 50 ? 52 : b >= 40 ? 46 : 40; return Math.min(99, r + (p.capped === 'Capped' ? 3 : 0)); };
+// game estimate of a player's quality now lives in lib/rating.js, so the server can use it too
+export { baseRating };
 
 export const normalize = (row) => {
   if (!row || !Array.isArray(row.slots) || row.slots.length !== 11) return blankLineup();
