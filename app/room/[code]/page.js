@@ -81,7 +81,7 @@ function PlayerInfo({ p, rp, room }) {
     </div>
     <p className="text-xs text-slate-300">{rp.blk_label || setLabel(p.set_code)}</p>
     <p className="text-sm text-slate-300">{age != null && `Age ${age} · `}Bats {p.bat === 'RHB' ? 'right-handed' : p.bat === 'LHB' ? 'left-handed' : '—'}{p.bowl ? ` · Bowls ${p.bowl.toLowerCase()}` : ' · Does not bowl (per list)'}</p>
-    <p className="text-xs text-slate-400">{p.retained ? `Retained by ${p.ipl_team_2025} · custom base ${cr(rp.base_lakh)} (not official)` : `IPL 2025 team: ${p.ipl_team_2025 || 'none'}${p.ipl_matches != null ? ` (${p.ipl_matches} matches)` : ''} · Base ${cr(rp.base_lakh)} (official reserve price)`}</p>
+    <p className="text-xs text-slate-400">{p.retained && p.ipl_team_2025 ? `Retained by ${p.ipl_team_2025} · custom base ${cr(rp.base_lakh)} (not official)` : `Latest IPL team: ${p.ipl_team_2025 || 'none'} · Base ${cr(rp.base_lakh)}`}</p>
     {info.extract && <p className="text-xs text-slate-500">{info.extract.slice(0, 230)}{info.extract.length > 230 ? '…' : ''} <span className="italic">(Wikipedia)</span></p>}
     <a href={`https://www.espncricinfo.com/search?q=${encodeURIComponent(p.name)}`} target="_blank" rel="noreferrer" className="text-xs text-amber-400 underline">Career stats on ESPNcricinfo ↗</a>
   </div>);
@@ -477,7 +477,7 @@ function Live({ room, cur, left, P, FR, fr, rps, bids, mine, isHost, act, autos,
   const lotNo = done + (cur ? 1 : 0);
   const age = p ? ageOf(p) : null;
   const stats = p ? [age != null && `Age ${age}`, p.bat === 'RHB' ? 'Right-hand bat' : p.bat === 'LHB' ? 'Left-hand bat' : null, p.bowl ? `Bowls ${p.bowl.toLowerCase()}` : null,
-    p.ipl_team_2025 ? `IPL 2025: ${p.ipl_team_2025}${p.ipl_matches != null ? ` · ${p.ipl_matches} M` : ''}` : null, p.retained ? '⭐ Retained star' : null].filter(Boolean) : [];
+    p.ipl_team_2025 ? `IPL: ${p.ipl_team_2025}` : null, p.retained ? '⭐ Retained star' : null].filter(Boolean) : [];
   // LED screen data: everything comes from the authoritative room state, never from button clicks
   const screen = p ? { name: p.name, photo: wiki.src || '', role: p.role, country: p.country, overseas: !!p.overseas, capped: p.capped, base: cur.base_lakh, bid: room.cur_bid, bidder: hi ? hi.team : '', bidderColor: hi ? hi.color : '',
     stats, secs: room.status === 'live' && cur ? Math.ceil(left / 1000) : null, paused: room.status === 'paused', lot: `LOT ${lotNo} / ${total}` } : null;
