@@ -1,22 +1,43 @@
 // Runs standalone matches on the server: the browser only sends choices, never scores or the seed.
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
-import { advance, makeSide, newMatchState } from '../../matchengine';
+import { advance, makeSide, newMatchState, stepInfo } from '../../matchengine';
 import { PRESETS } from '../../../lib/presets';
-import { playerRating } from '../../../lib/rating';
+import { playerRating, BUDGET } from '../../../lib/rating';
+import { SQUAD_SIZE, spent, xiProblems } from '../../../lib/teamrules';
+import { buildAI } from '../../../lib/aibuilder';
 
 const reply = (body, status = 200) => Response.json(body, { status });
-const run = (S) => { let n; while ((n = advance(S, 0))) S = n; return S; }; // play until your choice is needed
+// play until a person's choice is needed. AI matches have no clock (now = 0); friend matches use the real time.
+const run = (S, now = 0) => { let n; while ((n = advance(S, now))) S = n; return S; };
+const preset = (id) => PRESETS.find((p) => p.id === id);
 
-async function side(db, preset, bot) {
-  const { data, error } = await db.from('players').select('id,name,role,overseas,capped,base_lakh').in('name', preset.players);
+async function side(db, preset, id, bot) {
+  const { data, error } = await db.from('players').select('*').in('name', preset.players);
   if (error) throw error;
   const rows = preset.players.map((n) => data.find((p) => p.name === n));
   if (rows.some((p) => !p)) throw new Error('A preset player is missing from the database');
   const pool = new Map(rows.map((p) => [p.id, { pid: p.id, p, rating: playerRating(p) }]));
   const xi = rows.slice(0, 11).map((p) => pool.get(p.id));
   const [c, v] = [...xi].sort((a, b) => b.rating - a.rating);
-  return makeSide({ id: bot ? 'ai' : 'you', team: preset.name, xi, backups: {}, pool, captain: c.pid, vice: v.pid, is_bot: bot });
+  return makeSide({ id, team: preset.name, xi, backups: {}, pool, captain: c.pid, vice: v.pid, is_bot: bot });
+}
+
+// Budget XI: everything the browser sends is checked again here, using the database's own player data.
+async function budgetSide(db, t, id, name, bot) {
+  const ids = Array.isArray(t?.squad) ? t.squad : [], xiIds = Array.isArray(t?.xi) ? t.xi : [];
+  if (ids.length !== SQUAD_SIZE || new Set(ids).size !== SQUAD_SIZE || !xiIds.every((i) => ids.includes(i))) return null;
+  const { data, error } = await db.from('players').select('*').in('id', ids);
+  if (error) throw error;
+  const byId = new Map(data.map((p) => [p.id, p]));
+  const squad = ids.map((i) => byId.get(i)), xi = xiIds.map((i) => byId.get(i));
+  if (squad.some((p) => !p) || xi.some((p) => !p) || spent(squad) > BUDGET || xiProblems(xi, t.captain, t.vice).length) return null;
+  // only Indian bench players can come on, so an Impact Player can never break the overseas limit
+  const usable = [...xi, ...squad.filter((p) => !xiIds.includes(p.id) && !p.overseas)];
+  const pool = new Map(usable.map((p) => [p.id, { pid: p.id, p, rating: playerRating(p) }]));
+  const order = { Batter: 0, Wicketkeeper: 1, 'All-rounder': 2, Bowler: 3 };
+  const lineUp = xi.map((p) => pool.get(p.id)).sort((a, b) => order[a.p.role] - order[b.p.role] || b.rating - a.rating);
+  return makeSide({ id, team: name, xi: lineUp, backups: {}, pool, captain: t.captain, vice: t.vice, is_bot: bot });
 }
 
 export async function POST(req) {
@@ -28,31 +49,81 @@ export async function POST(req) {
     if (!auth?.user) return reply({ error: 'Please reload the page' }, 401);
     const owner = auth.user.id, b = await req.json();
 
-    if (b.action === 'create') {
-      const mine = PRESETS.find((p) => p.id === b.mine), ai = PRESETS.find((p) => p.id === b.ai);
-      if (!mine || !ai || mine === ai || ![5, 10, 20].includes(b.overs)) return reply({ error: 'Pick two different teams and a length' }, 400);
+    const must = ({ data, error }) => { if (error) throw error; return data; };
+
+    if (b.action === 'create' || b.action === 'invite') {
+      const friend = b.action === 'invite';
+      const budget = !!b.team, mine = preset(b.mine), ai = preset(b.ai);
+      if ((!budget && (!mine || (!friend && (!ai || mine === ai)))) || ![5, 10, 20].includes(b.overs)) return reply({ error: 'Pick the teams and a length' }, 400);
+      const own = budget ? await budgetSide(db, b.team, friend ? 'a' : 'you', friend ? 'Host XI' : 'Your XI', false) : null;
+      if (budget && !own) return reply({ error: 'That team breaks the budget or team rules' }, 400);
+      // one open invite and one live AI match per person
+      must(await db.from('standalone_matches').update({ status: 'cancelled' }).eq('owner', owner).eq('status', 'waiting'));
+      must(await db.from('standalone_matches').update({ status: 'cancelled' }).eq('owner', owner).eq('status', 'playing').is('opponent', null));
+      if (friend) {
+        const code = randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase();
+        return reply({ match: must(await db.from('standalone_matches').insert({ owner, status: 'waiting', code, state: {}, setup: budget ? { team: b.team, overs: b.overs } : { mine: mine.id, overs: b.overs } }).select().single()) });
+      }
       const seed = randomUUID();
-      const { seed: _, ...state } = run(newMatchState({ seed, overs: b.overs, A: await side(db, mine, false), B: await side(db, ai, true) }));
-      await db.from('standalone_matches').update({ status: 'cancelled' }).eq('owner', owner).eq('status', 'playing'); // one live match each
-      const { data: m, error } = await db.from('standalone_matches').insert({ owner, state }).select().single();
-      if (error) throw error;
-      const s = await db.from('standalone_secrets').insert({ match_id: m.id, seed });
-      if (s.error) throw s.error;
+      const { seed: _, ...state } = run(newMatchState({ seed, overs: b.overs, A: own || await side(db, mine, 'you', false), B: budget ? await budgetSide(db, buildAI(must(await db.from('players').select('*')), b.team.squad), 'ai', 'AI XI', true) : await side(db, ai, 'ai', true) }));
+      const m = must(await db.from('standalone_matches').insert({ owner, state }).select().single());
+      must(await db.from('standalone_secrets').insert({ match_id: m.id, seed }));
       return reply({ match: m });
     }
 
-    const { data: m } = await db.from('standalone_matches').select('*').eq('id', b.id).eq('owner', owner).single();
-    if (!m || m.status !== 'playing') return reply({ error: 'Match is not running' }, 404);
-    if (m.ver !== b.ver) return reply({ error: 'Screen was out of date', match: m });
-    const { data: sec } = await db.from('standalone_secrets').select('seed').eq('match_id', m.id).single();
+    if (['peek', 'join', 'decline'].includes(b.action)) {
+      const { data: inv } = await db.from('standalone_matches').select('*').eq('code', String(b.code || '').trim().toUpperCase()).single();
+      if (!inv) return reply({ error: 'Invite not found' }, 404);
+      if (inv.owner === owner || inv.opponent === owner) return reply({ match: inv }); // your own match: just open it
+      if (inv.status !== 'waiting') return reply({ error: 'This invite is no longer open' }, 409);
+      const budget = !!inv.setup.team, host = preset(inv.setup.mine);
+      if (b.action === 'peek') return reply({ invite: { code: inv.code, budget, team: host?.id, overs: inv.setup.overs } });
+      const claim = (values) => db.from('standalone_matches').update({ ...values, updated_at: new Date().toISOString() }).eq('id', inv.id).eq('status', 'waiting').select().single();
+      if (b.action === 'decline') { await claim({ status: 'cancelled' }); return reply({ declined: true }); }
+      let A, B;
+      if (budget) {
+        A = await budgetSide(db, inv.setup.team, 'a', 'Host XI', false);
+        B = await budgetSide(db, b.team, 'b', 'Guest XI', false);
+        if (!A || !B) return reply({ error: 'A team breaks the budget or team rules' }, 400);
+      } else {
+        const mine = preset(b.mine);
+        if (!mine || mine === host) return reply({ error: 'Pick a different team' }, 400);
+        A = await side(db, host, 'a', false); B = await side(db, mine, 'b', false);
+      }
+      const seed = randomUUID();
+      const { seed: _, ...state } = run(newMatchState({ seed, overs: inv.setup.overs, A, B }), Date.now());
+      const { data: m } = await claim({ opponent: owner, status: 'playing', state });
+      if (!m) return reply({ error: 'This invite is no longer open' }, 409);
+      must(await db.from('standalone_secrets').insert({ match_id: m.id, seed }));
+      return reply({ match: m, left: state.deadline - Date.now() });
+    }
+
+    const { data: m } = await db.from('standalone_matches').select('*').eq('id', b.id).single();
+    const mySide = m?.owner === owner ? 'A' : m?.opponent === owner ? 'B' : null;
+    if (!mySide) return reply({ error: 'Not your match' }, 404);
+    if (b.action === 'cancel') {
+      must(await db.from('standalone_matches').update({ status: 'cancelled' }).eq('id', m.id).eq('status', 'waiting'));
+      return reply({ cancelled: true });
+    }
+    const friend = !!m.opponent, now = friend ? Date.now() : 0;
+    const timed = (row) => reply({ match: row, left: friend && row.state.deadline ? row.state.deadline - Date.now() : null });
+    if (b.action === 'sync') { // opening or refreshing: also plays a turn whose time ran out
+      if (m.status !== 'playing' || !friend || now < m.state.deadline) return timed(m);
+    } else {
+      if (m.status !== 'playing') return reply({ error: 'Match is not running' }, 404);
+      if (m.ver !== b.ver) return timed(m);
+      if (stepInfo(m.state).need !== mySide) return reply({ error: 'It is not your turn' }, 409);
+    }
+    const sec = must(await db.from('standalone_secrets').select('seed').eq('match_id', m.id).single());
     const c = b.choice || {};
     const choice = { elect: c.elect, shot: c.shot, bowler: c.bowler, plan: c.plan }; // nothing else is accepted
     if (![undefined, 0, 1, 2, 4, 6].includes(choice.shot)) return reply({ error: 'Invalid shot' }, 400);
-    const { seed: _, ...state } = run({ ...m.state, seed: sec.seed, choices: { A: choice } });
+    const choices = b.action === 'sync' ? {} : { [mySide]: choice };
+    const { seed: _, ...state } = run({ ...m.state, seed: sec.seed, choices }, now);
     const { data: next } = await db.from('standalone_matches')
       .update({ state, ver: m.ver + 1, status: state.status === 'finished' ? 'done' : 'playing', updated_at: new Date().toISOString() })
       .eq('id', m.id).eq('ver', m.ver).select().single();
-    return next ? reply({ match: next }) : reply({ error: 'Try again' }, 409);
+    return next ? timed(next) : reply({ error: 'Try again' }, 409);
   } catch (e) {
     console.error(e);
     return reply({ error: 'Something went wrong on the server' }, 500);

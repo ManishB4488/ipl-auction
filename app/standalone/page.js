@@ -1,36 +1,65 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { sb, ensureUser } from '../../lib/supabase';
 import { PRESETS } from '../../lib/presets';
 import { stepInfo, shotTable, chaseInfo, oversText, maxBowlBalls, SHOTS } from '../matchengine';
+
+import Builder from './builder';
 
 const btn = 'rounded-lg border border-white/20 px-3 py-2 font-bold hover:bg-white/10 disabled:opacity-40';
 
 export default function Standalone() {
   const [m, setM] = useState(null), [busy, setBusy] = useState(true), [err, setErr] = useState('');
   const [f, setF] = useState({ mine: 't1', ai: 't2', overs: 5 }), [plan, setPlan] = useState('balanced');
+  const [uid, setUid] = useState(''), [invite, setInvite] = useState(null), [code, setCode] = useState('');
+  const [endsAt, setEndsAt] = useState(null), [now, setNow] = useState(Date.now());
+  const [mode, setMode] = useState('preset'), [team, setTeam] = useState(null), lastTeam = useRef(null);
+  const cur = useRef(null), working = useRef(false);
+  cur.current = m;
 
   useEffect(() => { (async () => {
     try {
-      await ensureUser();
-      const { data, error } = await sb.from('standalone_matches').select('*').eq('status', 'playing').limit(1);
+      setUid((await ensureUser()).id ?? (await sb.auth.getUser()).data.user.id);
+      const link = new URLSearchParams(window.location.search).get('code');
+      if (link) { await call({ action: 'peek', code: link }); return; }
+      const { data, error } = await sb.from('standalone_matches').select('*').in('status', ['waiting', 'playing']).order('updated_at', { ascending: false }).limit(1);
       if (error) throw error;
-      setM(data[0] || null);
+      if (data[0]?.status === 'playing') await call({ action: 'sync', id: data[0].id });
+      else setM(data[0] || null);
     } catch (e) { setErr(e.message); }
     setBusy(false);
   })(); }, []);
 
-  async function call(body) {
-    setBusy(true); setErr('');
+  // friend matches: check for the other player's move every 2 seconds
+  const live = m && (m.status === 'waiting' || (m.status === 'playing' && m.opponent));
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(async () => {
+      setNow(Date.now());
+      if (working.current) return;
+      working.current = true;
+      const { data } = await sb.from('standalone_matches').select('*').eq('id', cur.current.id).single();
+      const old = cur.current;
+      if (data && old && data.id === old.id && (data.ver > old.ver || data.status !== old.status)) await call({ action: 'sync', id: data.id }, true);
+      else if (old?.status === 'playing' && endsAt && Date.now() > endsAt + 1000) await call({ action: 'sync', id: old.id }, true);
+      working.current = false;
+    }, 2000);
+    return () => clearInterval(t);
+  }, [live, m?.id, endsAt]);
+
+  async function call(body, quiet) {
+    if (!quiet) { setBusy(true); setErr(''); }
     try {
       const { data: { session } } = await sb.auth.getSession();
       const r = await fetch('/api/standalone', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify(body) });
       const j = await r.json();
-      if (j.match) setM(j.match);
+      if (j.match) { setM(j.match); setInvite(null); setEndsAt(j.left != null ? Date.now() + j.left : null); setNow(Date.now()); }
+      if (j.invite) { setInvite(j.invite); setTeam(null); setF((x) => ({ ...x, mine: PRESETS.find((p) => p.id !== j.invite.team).id })); }
+      if (j.declined || j.cancelled) { setInvite(null); setM(null); }
       if (j.error) setErr(j.error);
     } catch { setErr('Network problem. Try again.'); }
-    setBusy(false);
+    if (!quiet) setBusy(false);
   }
   const play = (choice) => call({ action: 'play', id: m.id, ver: m.ver, choice });
   const pick = (label, k, opts) => (<label className="block text-sm">{label}
@@ -40,21 +69,43 @@ export default function Standalone() {
 
   const S = m?.state;
   let body;
-  if (!S) {
+  const name = (id) => PRESETS.find((p) => p.id === id)?.name;
+  const link = m?.code && typeof window !== 'undefined' ? `${window.location.origin}/standalone?code=${m.code}` : '';
+  if (invite) {
+    body = (<div className="card space-y-3">
+      <p>You're invited: <b>{invite.overs} overs</b>{invite.budget ? <>, <b>Budget XI</b>. Build your team.</> : <> against <b>{name(invite.team)}</b>.</>}</p>
+      {invite.budget ? <Builder onReady={setTeam} /> : pick('Your team', 'mine', PRESETS.filter((p) => p.id !== invite.team).map((p) => [p.id, p.name]))}
+      <button className={btn} disabled={busy || (invite.budget && !team)} onClick={() => call({ action: 'join', code: invite.code, ...(invite.budget ? { team } : { mine: f.mine }) })}>Accept and play</button>{' '}
+      <button className={btn} disabled={busy} onClick={() => call({ action: 'decline', code: invite.code })}>Decline</button>
+    </div>);
+  } else if (m?.status === 'waiting') {
+    body = (<div className="card space-y-3">
+      <p>Waiting for your friend. Invite code: <b className="text-2xl">{m.code}</b></p>
+      <input className="inp" readOnly value={link} onFocus={(e) => e.target.select()} />
+      <a className={btn} href={`https://wa.me/?text=${encodeURIComponent('Play a cricket match with me: ' + link)}`} target="_blank" rel="noreferrer">Share on WhatsApp</a>{' '}
+      <button className={btn} disabled={busy} onClick={() => call({ action: 'cancel', id: m.id })}>Cancel invite</button>
+    </div>);
+  } else if (m?.status === 'cancelled') {
+    body = (<div className="card space-y-3"><p>This match was cancelled or declined.</p><button className={btn} onClick={() => setM(null)}>New match</button></div>);
+  } else if (!S?.innings) {
     const teams = PRESETS.map((p) => [p.id, p.name]);
     body = (<div className="card space-y-3">
-      {pick('Your team', 'mine', teams)}
-      {pick('AI team', 'ai', teams)}
+      <div className="flex gap-2">{[['preset', 'Preset XI'], ['budget', 'Budget XI']].map(([k, t]) => <button key={k} className={`${btn} ${mode === k ? 'bg-white/20' : ''}`} onClick={() => { setMode(k); setTeam(null); }}>{t}</button>)}</div>
+      {mode === 'preset' && <>{pick('Your team', 'mine', teams)}{pick('AI team', 'ai', teams)}</>}
       {pick('Match length', 'overs', [[5, '5 overs'], [10, '10 overs'], [20, '20 overs']])}
-      <p className="text-sm opacity-70">Your XI: {PRESETS.find((p) => p.id === f.mine).players.slice(0, 11).join(', ')}</p>
-      <button className={btn} disabled={busy || f.mine === f.ai} onClick={() => call({ action: 'create', ...f })}>Start match</button>
+      {mode === 'preset' ? <p className="text-sm opacity-70">Your XI: {PRESETS.find((p) => p.id === f.mine).players.slice(0, 11).join(', ')}</p> : <Builder onReady={setTeam} />}
+      <button className={btn} disabled={busy || (mode === 'preset' ? f.mine === f.ai : !team)} onClick={() => { lastTeam.current = team; call(mode === 'preset' ? { action: 'create', ...f } : { action: 'create', overs: f.overs, team }); }}>Play vs AI</button>{' '}
+      <button className={btn} disabled={busy || (mode === 'budget' && !team)} onClick={() => call(mode === 'preset' ? { action: 'invite', mine: f.mine, overs: f.overs } : { action: 'invite', overs: f.overs, team })}>Invite a friend</button>
+      <div className="flex gap-2"><input className="inp" placeholder="Have a code? Type it" value={code} onChange={(e) => setCode(e.target.value)} />
+        <button className={btn} disabled={busy || !code} onClick={() => call({ action: 'peek', code })}>Join</button></div>
     </div>);
   } else {
-    const done = S.status === 'finished', { step } = done ? {} : stepInfo(S), inn = S.innings[S.inn - 1], chase = !done && chaseInfo(S);
+    const done = S.status === 'finished', turn = done ? {} : stepInfo(S), mine = m.opponent === uid ? 'B' : 'A', step = turn.need === mine ? turn.step : null, inn = S.innings[S.inn - 1], chase = !done && chaseInfo(S);
     body = (<div className="card space-y-3">
       {S.innings.map((i, k) => <p key={k} className="text-2xl font-bold">{S.sides[i.bat].team}: {i.runs}/{i.wkts} <span className="text-base opacity-70">({oversText(i.balls)} of {S.overs || 20})</span></p>)}
       {chase && <p>Need {chase.need} from {chase.left} balls</p>}
       {done && <p className="text-xl font-bold">🏆 {S.result?.text || (S.result?.fid ? `${S.result.fid === 'you' ? S.sides.A.team : S.sides.B.team} won` : 'Match tied')}</p>}
+      {!done && m.opponent && <p className="font-bold">{step ? 'Your turn' : "Waiting for your friend's move"}{endsAt ? ` · ${Math.max(0, Math.ceil((endsAt - now) / 1000))}s` : ''}</p>}
       {!done && step === 'toss' && <div className="space-x-2">You won the toss: {['bat', 'bowl'].map((e) => <button key={e} className={btn} disabled={busy} onClick={() => play({ elect: e })}>{e}</button>)}</div>}
       {!done && step === 'ball' && <>
         <p>On strike: <b>{S.sides[inn.bat].xi[inn.striker].name}</b>. Pick a shot:</p>
@@ -68,9 +119,12 @@ export default function Standalone() {
       {S.lastBall && <p className="font-bold">{S.lastBall.txt}</p>}
       {inn?.overs.slice(-3).reverse().map((o) => <p key={o.n} className="text-sm opacity-70">Over {o.n}, {o.bowler}: {o.tok.join(' ')} ({o.runs})</p>)}
       {S.log.slice(-3).map((l, i) => <p key={i} className="text-sm opacity-70">{l}</p>)}
-      {done && <div className="space-x-2"><button className={btn} disabled={busy} onClick={() => call({ action: 'create', ...f, overs: S.overs || 20, mine: PRESETS.find((p) => p.name === S.sides.A.team).id, ai: PRESETS.find((p) => p.name === S.sides.B.team).id })}>Rematch</button>
+      {done && <div className="space-x-2">{!m.opponent && (PRESETS.some((p) => p.name === S.sides.A.team) || lastTeam.current) && <button className={btn} disabled={busy} onClick={() => {
+          const A = PRESETS.find((p) => p.name === S.sides.A.team), B = PRESETS.find((p) => p.name === S.sides.B.team);
+          call(A ? { action: 'create', overs: S.overs || 20, mine: A.id, ai: B.id } : { action: 'create', overs: S.overs || 20, team: lastTeam.current });
+        }}>Rematch</button>}
         <button className={btn} onClick={() => setM(null)}>New match</button></div>}
-      {!done && <button className="text-sm underline opacity-60" onClick={() => setM(null)}>Leave and pick new teams</button>}
+      {!done && !m.opponent && <button className="text-sm underline opacity-60" onClick={() => setM(null)}>Leave and pick new teams</button>}
     </div>);
   }
   return (<main className="mx-auto max-w-xl space-y-4 p-4">
