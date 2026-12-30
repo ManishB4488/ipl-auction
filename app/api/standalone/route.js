@@ -41,6 +41,20 @@ async function budgetSide(db, t, id, name, bot, limit = BUDGET) {
   return makeSide({ id, team: name, xi: lineUp, backups: {}, pool, captain: t.captain, vice: t.vice, is_bot: bot });
 }
 
+const copy = (x) => JSON.parse(JSON.stringify(x));
+
+async function startFriend(db, inv, guest, overs, sides) {
+  const seed = randomUUID();
+  const fresh = newMatchState({ seed, overs, ...copy(sides) });
+  const setup = { overs, sides: copy(fresh.sides) };
+  const { seed: _, ...state } = run(fresh, Date.now());
+  const { data: m } = await db.from('standalone_matches').update({ opponent: guest, status: 'playing', state, setup, updated_at: new Date().toISOString() }).eq('id', inv.id).eq('status', 'waiting').select().single();
+  if (!m) return reply({ error: 'This invite is no longer open' }, 409);
+  const s = await db.from('standalone_secrets').insert({ match_id: m.id, seed });
+  if (s.error) throw s.error;
+  return reply({ match: m, left: state.deadline - Date.now() });
+}
+
 // One draft action: a pick, or a player's final XI. When both XIs are in, the match starts.
 async function draftStep(db, m, mySide, b) {
   const { data: all, error } = await db.from('players').select('*');
@@ -77,7 +91,9 @@ async function draftStep(db, m, mySide, b) {
     const A = await budgetSide(db, setup.xi.A, ai ? 'you' : 'a', ai ? 'Your XI' : 'Host XI', false, Infinity);
     const B = await budgetSide(db, setup.xi.B, ai ? 'ai' : 'b', ai ? 'AI XI' : 'Guest XI', ai, Infinity);
     seed = randomUUID();
-    const { seed: _, ...state } = run(newMatchState({ seed, overs: setup.overs, A, B }), ai ? 0 : Date.now());
+    const fresh = newMatchState({ seed, overs: setup.overs, A, B });
+    setup.sides = copy(fresh.sides);
+    const { seed: _, ...state } = run(fresh, ai ? 0 : Date.now());
     Object.assign(values, { state, status: 'playing' });
   }
   const { data: next } = await db.from('standalone_matches').update(values).eq('id', m.id).eq('ver', m.ver).eq('status', 'drafting').select().single();
@@ -126,8 +142,10 @@ export async function POST(req) {
         return reply({ match: must(await db.from('standalone_matches').insert({ owner, status: 'waiting', code, state: {}, setup: budget ? { team: b.team, overs: b.overs } : { mine: mine.id, overs: b.overs } }).select().single()) });
       }
       const seed = randomUUID();
-      const { seed: _, ...state } = run(newMatchState({ seed, overs: b.overs, A: own || await side(db, mine, 'you', false), B: budget ? await budgetSide(db, buildAI(must(await db.from('players').select('*')), b.team.squad), 'ai', 'AI XI', true) : await side(db, ai, 'ai', true) }));
-      const m = must(await db.from('standalone_matches').insert({ owner, state }).select().single());
+      const fresh = newMatchState({ seed, overs: b.overs, A: own || await side(db, mine, 'you', false), B: budget ? await budgetSide(db, buildAI(must(await db.from('players').select('*')), b.team.squad), 'ai', 'AI XI', true) : await side(db, ai, 'ai', true) });
+      const setup = { overs: b.overs, sides: copy(fresh.sides) };
+      const { seed: _, ...state } = run(fresh);
+      const m = must(await db.from('standalone_matches').insert({ owner, state, setup }).select().single());
       must(await db.from('standalone_secrets').insert({ match_id: m.id, seed }));
       return reply({ match: m });
     }
@@ -137,6 +155,10 @@ export async function POST(req) {
       if (!inv) return reply({ error: 'Invite not found' }, 404);
       if (inv.owner === owner || inv.opponent === owner) return reply({ match: inv }); // your own match: just open it
       if (inv.status !== 'waiting') return reply({ error: 'This invite is no longer open' }, 409);
+      if (inv.setup.rematch) { // only the same opponent can accept, with the same two teams
+        if (inv.setup.guest !== owner) return reply({ error: 'This rematch is for someone else' }, 403);
+        return startFriend(db, inv, owner, inv.setup.overs, inv.setup.sides);
+      }
       const budget = !!inv.setup.team, host = preset(inv.setup.mine);
       if (b.action === 'peek') return reply({ invite: { code: inv.code, budget, draft: !!inv.setup.draft, team: host?.id, overs: inv.setup.overs } });
       const claim = (values) => db.from('standalone_matches').update({ ...values, updated_at: new Date().toISOString() }).eq('id', inv.id).eq('status', 'waiting').select().single();
@@ -155,12 +177,7 @@ export async function POST(req) {
         if (!mine || mine === host) return reply({ error: 'Pick a different team' }, 400);
         A = await side(db, host, 'a', false); B = await side(db, mine, 'b', false);
       }
-      const seed = randomUUID();
-      const { seed: _, ...state } = run(newMatchState({ seed, overs: inv.setup.overs, A, B }), Date.now());
-      const { data: m } = await claim({ opponent: owner, status: 'playing', state });
-      if (!m) return reply({ error: 'This invite is no longer open' }, 409);
-      must(await db.from('standalone_secrets').insert({ match_id: m.id, seed }));
-      return reply({ match: m, left: state.deadline - Date.now() });
+      return startFriend(db, inv, owner, inv.setup.overs, { A, B });
     }
 
     const { data: m } = await db.from('standalone_matches').select('*').eq('id', b.id).single();
@@ -169,6 +186,23 @@ export async function POST(req) {
     if (b.action === 'cancel') {
       must(await db.from('standalone_matches').update({ status: 'cancelled' }).eq('id', m.id).in('status', ['waiting', 'drafting']));
       return reply({ cancelled: true });
+    }
+    if (b.action === 'rematch') {
+      const sides = m.setup?.sides;
+      if (m.status !== 'done' || !sides) return reply({ error: 'A rematch is not available for this match' }, 400);
+      await tidy();
+      if (!m.opponent) {
+        const seed = randomUUID(), overs = m.setup.overs;
+        const { seed: _, ...state } = run(newMatchState({ seed, overs, ...copy(sides) }));
+        const n = must(await db.from('standalone_matches').insert({ owner, state, setup: { overs, sides } }).select().single());
+        must(await db.from('standalone_secrets').insert({ match_id: n.id, seed }));
+        return reply({ match: n });
+      }
+      const code = randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase();
+      const mine = mySide === 'A' ? sides : { A: sides.B, B: sides.A }; // the person asking becomes side A
+      const n = must(await db.from('standalone_matches').insert({ owner, status: 'waiting', code, state: {}, setup: { rematch: true, guest: mySide === 'A' ? m.opponent : m.owner, overs: m.setup.overs, sides: mine } }).select().single());
+      must(await db.from('standalone_matches').update({ ver: m.ver + 1, setup: { ...m.setup, next: code, by: owner } }).eq('id', m.id));
+      return reply({ match: n });
     }
     if (m.status === 'drafting' && (b.action === 'pick' || b.action === 'lineup')) return draftStep(db, m, mySide, b);
     const friend = !!m.opponent, now = friend ? Date.now() : 0;
@@ -182,7 +216,7 @@ export async function POST(req) {
     }
     const sec = must(await db.from('standalone_secrets').select('seed').eq('match_id', m.id).single());
     const c = b.choice || {};
-    const choice = { elect: c.elect, shot: c.shot, bowler: c.bowler, plan: c.plan }; // nothing else is accepted
+    const choice = { elect: c.elect, shot: c.shot, bowler: c.bowler, plan: c.plan, ...(c.impact && { impact: { out: Number(c.impact.out), in: Number(c.impact.in) } }) }; // nothing else is accepted
     if (![undefined, 0, 1, 2, 4, 6].includes(choice.shot)) return reply({ error: 'Invalid shot' }, 400);
     const choices = b.action === 'sync' ? {} : { [mySide]: choice };
     const { seed: _, ...state } = run({ ...m.state, seed: sec.seed, choices }, now);

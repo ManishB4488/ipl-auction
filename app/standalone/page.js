@@ -7,6 +7,7 @@ import { stepInfo, shotTable, chaseInfo, oversText, maxBowlBalls, SHOTS } from '
 
 import Builder from './builder';
 import Draft from './draft';
+import { History, Impact } from './extras';
 import { btn } from './picker';
 
 export default function Standalone() {
@@ -15,6 +16,7 @@ export default function Standalone() {
   const [uid, setUid] = useState(''), [invite, setInvite] = useState(null), [code, setCode] = useState('');
   const [endsAt, setEndsAt] = useState(null), [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState('preset'), [team, setTeam] = useState(null), lastTeam = useRef(null);
+  const [imp, setImp] = useState({ out: '', in: '' });
   const cur = useRef(null), working = useRef(false);
   cur.current = m;
 
@@ -32,7 +34,7 @@ export default function Standalone() {
   })(); }, []);
 
   // friend matches: check for the other player's move every 2 seconds
-  const live = m && (m.status === 'waiting' || ((m.status === 'playing' || m.status === 'drafting') && m.opponent));
+  const live = m && (m.status === 'waiting' || (m.status === 'done' && m.opponent) || ((m.status === 'playing' || m.status === 'drafting') && m.opponent));
   useEffect(() => {
     if (!live) return;
     const t = setInterval(async () => {
@@ -61,7 +63,11 @@ export default function Standalone() {
     } catch { setErr('Network problem. Try again.'); }
     if (!quiet) setBusy(false);
   }
-  const play = (choice) => call({ action: 'play', id: m.id, ver: m.ver, choice });
+  const play = (choice) => {
+    const swap = imp.out !== '' && imp.in !== '' && !choice.elect ? { impact: { out: +imp.out, in: +imp.in } } : {};
+    if (swap.impact) setImp({ out: '', in: '' });
+    call({ action: 'play', id: m.id, ver: m.ver, choice: { ...choice, ...swap } });
+  };
   const pick = (label, k, opts) => (<label className="block text-sm">{label}
     <select className="inp mt-1" value={f[k]} onChange={(e) => setF({ ...f, [k]: k === 'overs' ? +e.target.value : e.target.value })}>
       {opts.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
@@ -120,13 +126,13 @@ export default function Standalone() {
         <select className="inp" value={plan} onChange={(e) => setPlan(e.target.value)}><option value="hunt">Hunt wickets</option><option value="balanced">Balanced</option><option value="tight">Keep it tight</option></select>
         <div className="flex flex-wrap gap-2">{S.sides[inn.bowl].xi.map((p, i) => (p.role === 'Bowler' || p.role === 'All-rounder') && <button key={i} className={btn} disabled={busy || i === inn.last || (inn.bowlers[i]?.b || 0) >= maxBowlBalls(S)} onClick={() => play({ bowler: i, plan })}>{p.name} <span className="text-xs opacity-60">{oversText(inn.bowlers[i]?.b || 0)}</span></button>)}</div>
       </>}
+      {!done && (step === 'ball' || step === 'bowler') && <Impact team={S.sides[mine]} value={imp} onChange={setImp} />}
       {S.lastBall && <p className="font-bold">{S.lastBall.txt}</p>}
       {inn?.overs.slice(-3).reverse().map((o) => <p key={o.n} className="text-sm opacity-70">Over {o.n}, {o.bowler}: {o.tok.join(' ')} ({o.runs})</p>)}
       {S.log.slice(-3).map((l, i) => <p key={i} className="text-sm opacity-70">{l}</p>)}
-      {done && <div className="space-x-2">{!m.opponent && (PRESETS.some((p) => p.name === S.sides.A.team) || lastTeam.current) && <button className={btn} disabled={busy} onClick={() => {
-          const A = PRESETS.find((p) => p.name === S.sides.A.team), B = PRESETS.find((p) => p.name === S.sides.B.team);
-          call(A ? { action: 'create', overs: S.overs || 20, mine: A.id, ai: B.id } : { action: 'create', overs: S.overs || 20, team: lastTeam.current });
-        }}>Rematch</button>}
+      {done && <div className="space-x-2">{m.opponent && m.setup?.next && m.setup.by !== uid
+          ? <button className={btn} disabled={busy} onClick={() => call({ action: 'join', code: m.setup.next })}>Accept rematch</button>
+          : <button className={btn} disabled={busy} onClick={() => call({ action: 'rematch', id: m.id })}>{m.opponent ? 'Ask for rematch' : 'Rematch'}</button>}
         <button className={btn} onClick={() => setM(null)}>New match</button></div>}
       {!done && !m.opponent && <button className="text-sm underline opacity-60" onClick={() => setM(null)}>Leave and pick new teams</button>}
     </div>);
@@ -136,6 +142,7 @@ export default function Standalone() {
     <h1 className="text-3xl font-bold uppercase">Standalone Match Arena</h1>
     {err && <p className="text-red-400">{err}</p>}
     {body}
+    {!S && !m && !invite && <History uid={uid} />}
     {busy && <p className="opacity-60">Loading…</p>}
   </main>);
 }
