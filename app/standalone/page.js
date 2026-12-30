@@ -6,8 +6,8 @@ import { PRESETS } from '../../lib/presets';
 import { stepInfo, shotTable, chaseInfo, oversText, maxBowlBalls, SHOTS } from '../matchengine';
 
 import Builder from './builder';
-
-const btn = 'rounded-lg border border-white/20 px-3 py-2 font-bold hover:bg-white/10 disabled:opacity-40';
+import Draft from './draft';
+import { btn } from './picker';
 
 export default function Standalone() {
   const [m, setM] = useState(null), [busy, setBusy] = useState(true), [err, setErr] = useState('');
@@ -23,7 +23,7 @@ export default function Standalone() {
       setUid((await ensureUser()).id ?? (await sb.auth.getUser()).data.user.id);
       const link = new URLSearchParams(window.location.search).get('code');
       if (link) { await call({ action: 'peek', code: link }); return; }
-      const { data, error } = await sb.from('standalone_matches').select('*').in('status', ['waiting', 'playing']).order('updated_at', { ascending: false }).limit(1);
+      const { data, error } = await sb.from('standalone_matches').select('*').in('status', ['waiting', 'drafting', 'playing']).order('updated_at', { ascending: false }).limit(1);
       if (error) throw error;
       if (data[0]?.status === 'playing') await call({ action: 'sync', id: data[0].id });
       else setM(data[0] || null);
@@ -32,7 +32,7 @@ export default function Standalone() {
   })(); }, []);
 
   // friend matches: check for the other player's move every 2 seconds
-  const live = m && (m.status === 'waiting' || (m.status === 'playing' && m.opponent));
+  const live = m && (m.status === 'waiting' || ((m.status === 'playing' || m.status === 'drafting') && m.opponent));
   useEffect(() => {
     if (!live) return;
     const t = setInterval(async () => {
@@ -73,11 +73,13 @@ export default function Standalone() {
   const link = m?.code && typeof window !== 'undefined' ? `${window.location.origin}/standalone?code=${m.code}` : '';
   if (invite) {
     body = (<div className="card space-y-3">
-      <p>You're invited: <b>{invite.overs} overs</b>{invite.budget ? <>, <b>Budget XI</b>. Build your team.</> : <> against <b>{name(invite.team)}</b>.</>}</p>
-      {invite.budget ? <Builder onReady={setTeam} /> : pick('Your team', 'mine', PRESETS.filter((p) => p.id !== invite.team).map((p) => [p.id, p.name]))}
+      <p>You're invited: <b>{invite.overs} overs</b>{invite.draft ? <>, <b>Draft XI</b>. You take turns picking players.</> : invite.budget ? <>, <b>Budget XI</b>. Build your team.</> : <> against <b>{name(invite.team)}</b>.</>}</p>
+      {invite.draft ? null : invite.budget ? <Builder onReady={setTeam} /> : pick('Your team', 'mine', PRESETS.filter((p) => p.id !== invite.team).map((p) => [p.id, p.name]))}
       <button className={btn} disabled={busy || (invite.budget && !team)} onClick={() => call({ action: 'join', code: invite.code, ...(invite.budget ? { team } : { mine: f.mine }) })}>Accept and play</button>{' '}
       <button className={btn} disabled={busy} onClick={() => call({ action: 'decline', code: invite.code })}>Decline</button>
     </div>);
+  } else if (m?.status === 'drafting') {
+    body = <Draft m={m} side={m.opponent === uid ? 'B' : 'A'} busy={busy} call={call} />;
   } else if (m?.status === 'waiting') {
     body = (<div className="card space-y-3">
       <p>Waiting for your friend. Invite code: <b className="text-2xl">{m.code}</b></p>
@@ -90,12 +92,14 @@ export default function Standalone() {
   } else if (!S?.innings) {
     const teams = PRESETS.map((p) => [p.id, p.name]);
     body = (<div className="card space-y-3">
-      <div className="flex gap-2">{[['preset', 'Preset XI'], ['budget', 'Budget XI']].map(([k, t]) => <button key={k} className={`${btn} ${mode === k ? 'bg-white/20' : ''}`} onClick={() => { setMode(k); setTeam(null); }}>{t}</button>)}</div>
+      <div className="flex gap-2">{[['preset', 'Preset XI'], ['budget', 'Budget XI'], ['draft', 'Draft XI']].map(([k, t]) => <button key={k} className={`${btn} ${mode === k ? 'bg-white/20' : ''}`} onClick={() => { setMode(k); setTeam(null); }}>{t}</button>)}</div>
       {mode === 'preset' && <>{pick('Your team', 'mine', teams)}{pick('AI team', 'ai', teams)}</>}
       {pick('Match length', 'overs', [[5, '5 overs'], [10, '10 overs'], [20, '20 overs']])}
-      {mode === 'preset' ? <p className="text-sm opacity-70">Your XI: {PRESETS.find((p) => p.id === f.mine).players.slice(0, 11).join(', ')}</p> : <Builder onReady={setTeam} />}
-      <button className={btn} disabled={busy || (mode === 'preset' ? f.mine === f.ai : !team)} onClick={() => { lastTeam.current = team; call(mode === 'preset' ? { action: 'create', ...f } : { action: 'create', overs: f.overs, team }); }}>Play vs AI</button>{' '}
-      <button className={btn} disabled={busy || (mode === 'budget' && !team)} onClick={() => call(mode === 'preset' ? { action: 'invite', mine: f.mine, overs: f.overs } : { action: 'invite', overs: f.overs, team })}>Invite a friend</button>
+      {mode === 'preset' && <p className="text-sm opacity-70">Your XI: {PRESETS.find((p) => p.id === f.mine).players.slice(0, 11).join(', ')}</p>}
+      {mode === 'budget' && <Builder onReady={setTeam} />}
+      {mode === 'draft' && <p className="text-sm opacity-70">You and your opponent take turns until each has 15 players. No player can be picked twice.</p>}
+      <button className={btn} disabled={busy || (mode === 'preset' ? f.mine === f.ai : mode === 'budget' && !team)} onClick={() => { lastTeam.current = team; call(mode === 'preset' ? { action: 'create', ...f } : { action: 'create', overs: f.overs, ...(mode === 'draft' ? { draft: true } : { team }) }); }}>Play vs AI</button>{' '}
+      <button className={btn} disabled={busy || (mode === 'budget' && !team)} onClick={() => call(mode === 'preset' ? { action: 'invite', mine: f.mine, overs: f.overs } : { action: 'invite', overs: f.overs, ...(mode === 'draft' ? { draft: true } : { team }) })}>Invite a friend</button>
       <div className="flex gap-2"><input className="inp" placeholder="Have a code? Type it" value={code} onChange={(e) => setCode(e.target.value)} />
         <button className={btn} disabled={busy || !code} onClick={() => call({ action: 'peek', code })}>Join</button></div>
     </div>);
