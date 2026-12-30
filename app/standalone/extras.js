@@ -12,10 +12,11 @@ export function Impact({ team, value, onChange }) {
     <p className="mt-1 opacity-60">Choose both, then play your shot or pick your bowler.</p></details>);
 }
 
-export function History({ uid }) {
-  const [list, setList] = useState([]);
+export function History({ uid, empty = null }) {
+  const [list, setList] = useState(null);
   useEffect(() => { sb.from('standalone_matches').select('*').eq('status', 'done').order('updated_at', { ascending: false }).limit(20).then(({ data }) => setList(data || [])); }, []);
-  if (!list.length) return null;
+  if (!list) return null;
+  if (!list.length) return empty;
   const rows = list.map((m) => {
     const S = m.state, mine = m.opponent === uid ? 'B' : 'A', them = mine === 'A' ? 'B' : 'A', won = S.result?.fid;
     return { m, S, mine, them, tag: !won ? 'T' : won === S.sides[mine].fid ? 'W' : 'L' };

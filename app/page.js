@@ -5,6 +5,7 @@ import { sb, ensureUser } from '../lib/supabase';
 import { IPL_TEAMS, teamInfo } from '../lib/teams';
 import { Logo } from './components';
 import { InstallCard } from './install';
+import { History } from './standalone/extras';
 
 function Form({ mode }) {
   const r = useRouter();
@@ -30,7 +31,7 @@ function Form({ mode }) {
       }
     } catch (x) { setErr(/duplicate/i.test(x.message) ? 'That team is already taken in this room — pick another.' : x.message); setBusy(false); }
   }
-  return (<form onSubmit={go} className="card space-y-3">
+  return (<form id={mode} onSubmit={go} className="card space-y-3">
     <h2 className="text-2xl font-bold uppercase">{mode === 'create' ? 'Create Auction (you are the host)' : 'Join Auction'}</h2>
     {mode === 'create' ? <input required className="inp" placeholder="Auction room name" value={f.room} onChange={set('room')} />
       : <input required className="inp uppercase" placeholder="Room code" value={f.code} onChange={set('code')} />}
@@ -49,15 +50,29 @@ function Form({ mode }) {
     <button disabled={busy} className="btn w-full bg-amber-400 text-black">{mode === 'create' ? 'Create room' : 'Join room'}</button>
   </form>);
 }
+const WAYS = [
+  ['#create', 'Create Auction', 'Host a live auction for your friends. AI bots fill empty seats.', 'Create a room'],
+  ['#join', 'Join Auction', 'Have a room code? Pick your franchise and start bidding.', 'Enter code'],
+  ['/standalone', 'Match Arena', 'No auction needed. Play Preset, Budget or Draft XI.', 'Play a match'],
+];
+
 export default function Home() {
+  const [uid, setUid] = useState('');
+  useEffect(() => { sb.auth.getSession().then(({ data }) => setUid(data.session?.user.id || '')); }, []); // no new login just for visiting
   return (<div className="space-y-6">
-    <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-ipl-blue/40 via-ipl-deep to-ipl-navy px-6 py-10 text-center shadow-2xl shadow-black/40">
-      <div className="pointer-events-none absolute -right-16 -top-16 h-64 w-64 rounded-full bg-amber-400/25 blur-3xl" />
-      <p className="font-display text-sm font-bold uppercase tracking-[.4em] text-amber-400">Mega Auction · 2026</p>
-      <h1 className="mt-2 font-display text-5xl font-extrabold uppercase leading-none text-white md:text-7xl">Build your <span className="text-amber-400">dream XI</span></h1>
-      <p className="mx-auto mt-4 max-w-2xl text-slate-300">3–10 friends · pick an IPL franchise · ₹120 Cr purse · bid live, then pick your playing XI with captain, vice-captain and backups. Empty seats are filled by AI bot teams.</p></section>
+    <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-ipl-deep px-5 py-8 md:px-10 md:py-12">
+      <svg viewBox="0 0 200 200" className="pointer-events-none absolute -right-10 -top-6 h-64 w-64 text-ipl-sky/20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="100" cy="100" r="96" /><circle cx="100" cy="100" r="56" strokeDasharray="4 6" /><rect x="90" y="68" width="20" height="64" /></svg>
+      <p className="font-display text-sm font-bold uppercase tracking-[.3em] text-ipl-gold">Bid · Draft · Play</p>
+      <h1 className="mt-2 max-w-xl text-4xl font-extrabold uppercase leading-none md:text-6xl">Build your team. <span className="text-amber-400">Then win with it.</span></h1>
+      <p className="mt-3 max-w-lg text-slate-300">Run a cricket auction with friends, or jump straight into a 5, 10 or 20-over match.</p>
+      <a href="/standalone" className="btn mt-5 inline-flex items-center bg-amber-400 px-8 text-lg text-black">▶ Play Now</a>
+    </section>
+    <section aria-label="Game modes" className="grid gap-3 md:grid-cols-3">
+      {WAYS.map(([href, title, text, cta]) => (<a key={href} href={href} className="card flex flex-col transition hover:border-ipl-sky">
+        <h2 className="text-2xl font-bold uppercase">{title}</h2><p className="mt-1 flex-1 text-sm text-slate-400">{text}</p><span className="mt-3 font-semibold text-ipl-sky">{cta} →</span></a>))}
+    </section>
     <div className="grid gap-4 md:grid-cols-2"><Form mode="create" /><Form mode="join" /></div>
-    <a href="/standalone" className="card block text-center text-xl font-bold uppercase">🏏 Standalone Match Arena — AI, friends & draft</a>
+    {uid && <History uid={uid} />}
     <InstallCard />
-    <p className="text-center text-sm text-slate-400">Spectators: just open the room link your host shares. · <a href="/rejoin" className="text-amber-400 underline">Lost access to your team? Rejoin with your PIN</a></p></div>);
+    <p className="text-center text-sm text-slate-400">Spectators: just open the room link your host shares. · <a href="/rejoin" className="text-ipl-sky underline">Lost access to your team? Rejoin with your PIN</a></p></div>);
 }
