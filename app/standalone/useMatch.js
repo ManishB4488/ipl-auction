@@ -36,7 +36,7 @@ export default function useMatch() {
       if (data && old && data.id === old.id && (data.ver > old.ver || data.status !== old.status)) await call({ action: 'sync', id: data.id }, true);
       else if (old?.status === 'playing' && endsAt && Date.now() > endsAt + 1000) await call({ action: 'sync', id: old.id }, true);
       working.current = false;
-    }, 2000);
+    }, m.status === 'done' ? 10000 : 2000); // finished matches only wait for a rematch request
     return () => clearInterval(t);
   }, [live, m?.id, endsAt]);
 

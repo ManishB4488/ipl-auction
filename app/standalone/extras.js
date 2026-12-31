@@ -7,7 +7,7 @@ export function Impact({ team, value, onChange }) {
   if (!team || team.impactUsed || !team.bench.length) return <p className="text-xs opacity-50">⚡ Impact Player already used or not available</p>;
   const pick = (k, label, list) => (<select className="inp" value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })}>
     <option value="">{label}</option>{list.map((p, i) => <option key={p.pid} value={i}>{p.name} ({p.role}, {p.rt})</option>)}</select>);
-  return (<details className="rounded-lg border border-amber-400/40 p-2 text-sm"><summary className="cursor-pointer font-bold">⚡ Impact Player (once per match)</summary>
+  return (<details className="rounded-lg border border-amber-400/40 p-2 text-sm"><summary className="min-h-[44px] cursor-pointer py-2.5 font-bold">⚡ Impact Player (once per match)</summary>
     <div className="mt-2 grid gap-2">{pick('out', 'Take off…', team.xi)}{pick('in', 'Bring on…', team.bench)}</div>
     <p className="mt-1 opacity-60">Choose both, then play your shot or pick your bowler.</p></details>);
 }
