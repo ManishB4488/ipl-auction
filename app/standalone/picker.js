@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react';
 import { playerRating } from '../../lib/rating';
 import { XI_SIZE, bestXI, xiProblems } from '../../lib/teamrules';
 
-export const btn = 'rounded-lg border border-white/20 px-3 py-1 font-bold hover:bg-white/10 disabled:opacity-40';
+export const btn = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-white/20 px-3 font-semibold hover:bg-white/10 disabled:opacity-40';
+export const main = 'inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-400 px-4 font-bold text-black disabled:opacity-40';
+export const chip = (on) => (on ? main : btn);
 
 // Choose 11 from a squad, plus captain and vice-captain. onReady gets { xi, captain, vice } or null.
 export default function XiPicker({ squad, onReady, info, onRemove }) {
@@ -19,8 +21,8 @@ export default function XiPicker({ squad, onReady, info, onRemove }) {
   return (<div className="space-y-2">
     <p className="font-bold">Your XI {xi.length}/{XI_SIZE}</p>
     {squad.map((p) => (<div key={p.id} className="flex items-center gap-2 text-sm">
-      <label className="flex-1"><input type="checkbox" checked={xiIds.includes(p.id)} disabled={!xiIds.includes(p.id) && xi.length >= XI_SIZE}
-        onChange={(e) => setXi(e.target.checked ? [...xiIds, p.id] : xiIds.filter((i) => i !== p.id))} /> {p.name}{p.overseas ? ' ✈' : ''} <span className="opacity-60">{p.role} · {playerRating(p)}{info ? ` · ${info(p)}` : ''}</span></label>
+      <label className="flex min-h-[44px] flex-1 items-center gap-2"><input className="h-5 w-5 shrink-0" type="checkbox" checked={xiIds.includes(p.id)} disabled={!xiIds.includes(p.id) && xi.length >= XI_SIZE}
+        onChange={(e) => setXi(e.target.checked ? [...xiIds, p.id] : xiIds.filter((i) => i !== p.id))} /><span>{p.name}{p.overseas ? ' ✈' : ''} <span className="block text-xs opacity-60">{p.role} · {playerRating(p)}{info ? ` · ${info(p)}` : ''}</span></span></label>
       {xiIds.includes(p.id) && <><button className={btn} onClick={() => { setC(p.id); if (v === p.id) setV(0); }}>{c === p.id ? '★ C' : 'C'}</button>
         <button className={btn} onClick={() => { setV(p.id); if (c === p.id) setC(0); }}>{v === p.id ? '★ VC' : 'VC'}</button></>}
       {onRemove && <button className={btn} aria-label={`Remove ${p.name}`} onClick={() => onRemove(p.id)}>✕</button>}

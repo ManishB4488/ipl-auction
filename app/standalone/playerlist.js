@@ -14,7 +14,7 @@ export default function PlayerList({ players, action }) {
       <select className="inp" value={role} onChange={(e) => setRole(e.target.value)}><option value="">All roles</option>{['Batter', 'Wicketkeeper', 'All-rounder', 'Bowler'].map((r) => <option key={r}>{r}</option>)}</select>
       <select className="inp" value={from} onChange={(e) => setFrom(e.target.value)}><option value="">All countries</option><option value="in">Indian</option><option value="os">Overseas</option></select>
     </div>
-    <div className="max-h-72 space-y-1 overflow-y-auto">
+    <div className="max-h-[55vh] space-y-1 overflow-y-auto">
       {found.slice(0, 40).map((p) => (<div key={p.id} className="flex items-center gap-2 text-sm">
         <span className="flex-1">{p.name} <span className="opacity-60">{p.role} · {p.country} · rating {playerRating(p)}</span></span>
         {action(p)}

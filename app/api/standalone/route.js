@@ -13,14 +13,18 @@ const reply = (body, status = 200) => Response.json(body, { status });
 const run = (S, now = 0) => { let n; while ((n = advance(S, now))) S = n; return S; };
 const preset = (id) => PRESETS.find((p) => p.id === id);
 
-async function side(db, preset, id, bot) {
+async function side(db, preset, id, bot, lead) {
   const { data, error } = await db.from('players').select('*').in('name', preset.players);
   if (error) throw error;
   const rows = preset.players.map((n) => data.find((p) => p.name === n));
   if (rows.some((p) => !p)) throw new Error('A preset player is missing from the database');
   const pool = new Map(rows.map((p) => [p.id, { pid: p.id, p, rating: playerRating(p) }]));
   const xi = rows.slice(0, 11).map((p) => pool.get(p.id));
-  const [c, v] = [...xi].sort((a, b) => b.rating - a.rating);
+  let [c, v] = [...xi].sort((a, b) => b.rating - a.rating);
+  if (lead?.captain || lead?.vice) { // chosen by the player: both must be in this XI and different
+    c = xi.find((x) => x.p.name === lead.captain); v = xi.find((x) => x.p.name === lead.vice);
+    if (!c || !v || c === v) throw new Error('Invalid captain or vice-captain');
+  }
   return makeSide({ id, team: preset.name, xi, backups: {}, pool, captain: c.pid, vice: v.pid, is_bot: bot });
 }
 
@@ -139,10 +143,10 @@ export async function POST(req) {
       await tidy();
       if (friend) {
         const code = randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase();
-        return reply({ match: must(await db.from('standalone_matches').insert({ owner, status: 'waiting', code, state: {}, setup: budget ? { team: b.team, overs: b.overs } : { mine: mine.id, overs: b.overs } }).select().single()) });
+        return reply({ match: must(await db.from('standalone_matches').insert({ owner, status: 'waiting', code, state: {}, setup: budget ? { team: b.team, overs: b.overs } : { mine: mine.id, captain: b.captain, vice: b.vice, overs: b.overs } }).select().single()) });
       }
       const seed = randomUUID();
-      const fresh = newMatchState({ seed, overs: b.overs, A: own || await side(db, mine, 'you', false), B: budget ? await budgetSide(db, buildAI(must(await db.from('players').select('*')), b.team.squad), 'ai', 'AI XI', true) : await side(db, ai, 'ai', true) });
+      const fresh = newMatchState({ seed, overs: b.overs, A: own || await side(db, mine, 'you', false, b), B: budget ? await budgetSide(db, buildAI(must(await db.from('players').select('*')), b.team.squad), 'ai', 'AI XI', true) : await side(db, ai, 'ai', true) });
       const setup = { overs: b.overs, sides: copy(fresh.sides) };
       const { seed: _, ...state } = run(fresh);
       const m = must(await db.from('standalone_matches').insert({ owner, state, setup }).select().single());
@@ -175,7 +179,7 @@ export async function POST(req) {
       } else {
         const mine = preset(b.mine);
         if (!mine || mine === host) return reply({ error: 'Pick a different team' }, 400);
-        A = await side(db, host, 'a', false); B = await side(db, mine, 'b', false);
+        A = await side(db, host, 'a', false, inv.setup); B = await side(db, mine, 'b', false, b);
       }
       return startFriend(db, inv, owner, inv.setup.overs, { A, B });
     }
@@ -226,6 +230,7 @@ export async function POST(req) {
     return next ? timed(next) : reply({ error: 'Try again' }, 409);
   } catch (e) {
     console.error(e);
+    if (e.message.startsWith('Invalid captain')) return reply({ error: e.message }, 400);
     return reply({ error: 'Something went wrong on the server' }, 500);
   }
 }
