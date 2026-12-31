@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { sb } from '../../lib/supabase';
 
 // Choose an Impact Player swap. It happens with your next shot or bowler.
@@ -30,5 +31,6 @@ export function History({ uid, empty = null }) {
       <span className="flex-1">{S.sides[mine].team} vs {S.sides[them].team}<span className="block opacity-60">{S.result?.text}</span></span>
       <span className="opacity-60">{S.overs || 20} ov · {new Date(m.updated_at).toLocaleDateString()}</span>
     </div>))}
+    <Link href="/history" className="flex min-h-[44px] items-center font-semibold text-ipl-sky">All matches, scorecards and rematch →</Link>
   </div>);
 }
